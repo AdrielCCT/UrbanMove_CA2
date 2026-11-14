@@ -83,3 +83,73 @@ contract UrbanMoveTaxi {
         emit DriverRevoked(driver);
     }
 }
+// ------------------------------------------------------- booking flow
+    /// @notice Passenger books a verified driver and locks the fare in escrow.
+    function requestRide(address payable driver, bytes32 journeyHash)
+        external
+        payable
+        returns (uint256 id)
+    {
+        require(verifiedDrivers[driver], "Driver not verified");
+        require(msg.value > 0, "Fare must be > 0");
+        require(msg.sender != driver, "Passenger cannot be the driver");
+
+        id = ++bookingCount;
+        bookings[id] = Booking({
+            passenger: payable(msg.sender),
+            driver: driver,
+            fare: msg.value,
+            journeyHash: journeyHash,
+            completedAt: 0,
+            status: Status.Requested
+        });
+
+        emit RideRequested(id, msg.sender, driver, msg.value, journeyHash);
+    }
+
+    function acceptRide(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(msg.sender == b.driver, "Only assigned driver");
+        require(verifiedDrivers[msg.sender], "Driver no longer verified");
+        require(b.status == Status.Requested, "Not in Requested state");
+
+        b.status = Status.Accepted;
+        emit RideAccepted(id, msg.sender);
+    }
+
+    function startRide(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(msg.sender == b.driver, "Only assigned driver");
+        require(b.status == Status.Accepted, "Not in Accepted state");
+
+        b.status = Status.InProgress;
+        emit RideStarted(id);
+    }
+
+    function completeRide(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(msg.sender == b.driver, "Only assigned driver");
+        require(b.status == Status.InProgress, "Ride not in progress");
+
+        b.status = Status.DriverCompleted;
+        b.completedAt = uint64(block.timestamp);
+        emit RideCompleted(id, b.completedAt);
+    }
+
+    // -------------------------------------------------------------- views
+    function getBooking(uint256 id)
+        external
+        view
+        bookingExists(id)
+        returns (
+            address passenger,
+            address driver,
+            uint256 fare,
+            bytes32 journeyHash,
+            Status status
+        )
+    {
+        Booking storage b = bookings[id];
+        return (b.passenger, b.driver, b.fare, b.journeyHash, b.status);
+    }
+    
