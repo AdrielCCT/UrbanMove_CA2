@@ -152,4 +152,25 @@ contract UrbanMoveTaxi {
         Booking storage b = bookings[id];
         return (b.passenger, b.driver, b.fare, b.journeyHash, b.status);
     }
-    
+    /**
+         * @notice This function is used by the passenger to confirm the arrival.
+         * The escrow funds are released to the driver because the passenger has verified the completion of the ride.
+         */
+        function confirmArrival(uint256 id) external bookingExists(id) {
+            Booking storage b = bookings[id];
+            require(msg.sender == b.passenger, "Only passenger");
+            require(b.status == Status.DriverCompleted, "Driver has not completed ride");
+            _release(id, b);
+        }
+
+        /**
+         * @notice This function allows the driver to claim the payment if the passenger remains inactive.
+         * The funds are released after the confirmation window expires because the system must prevent locked escrows when passengers do not respond.
+         */
+        function claimPayment(uint256 id) external bookingExists(id) {
+            Booking storage b = bookings[id];
+            require(msg.sender == b.driver, "Only assigned driver");
+            require(b.status == Status.DriverCompleted, "Driver has not completed ride");
+            require(block.timestamp >= b.completedAt + CONFIRMATION_WINDOW, "Confirmation window still open");
+            _release(id, b);
+        }
