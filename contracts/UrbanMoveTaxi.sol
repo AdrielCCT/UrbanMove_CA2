@@ -2,15 +2,15 @@
 pragma solidity ^0.8.19;
 
 /**
- * @title  UrbanMoveTaxi
- * @notice This contract provides an escrow prototype for taxi booking and fare release. The system is designed to facilitate transactions between a passenger and a verified driver for UrbanMove Taxi Services.
- * @dev    The system is built with a Privacy by Design architecture because no names, phone numbers, or GPS coordinates are stored on the blockchain. A keccak256 hash of the journey details is recorded on the ledger. The real data is stored in the off-chain GDPR-compliant database of UrbanMove.
+- @title  UrbanMoveTaxi
+- @notice This contract provides an escrow prototype for taxi booking and fare release. The system is designed to facilitate transactions between a passenger and a verified driver for UrbanMove Taxi Services.
+- @dev    The system is built with a Privacy by Design architecture because no names, phone numbers, or GPS coordinates are stored on the blockchain. A keccak256 hash of the journey details is recorded on the ledger. The real data is stored in the off-chain GDPR-compliant database of UrbanMove.
  */
 contract UrbanMoveTaxi {
     // ---------------------------------------------------------------- types
 
     /**
-     * This enum defines the status of the booking process.
+- This enum defines the status of the booking process.
      */
     enum Status {
         Requested,       // 0 - The passenger payment is held in the escrow.
@@ -67,7 +67,7 @@ contract UrbanMoveTaxi {
     // ------------------------------------------------- driver verification
 
     /**
-     * This function is used to verify a driver. The status is updated by the admin.
+- This function is used to verify a driver. The status is updated by the admin.
      */
     function verifyDriver(address driver) external onlyAdmin {
         require(driver != address(0), "Invalid address");
@@ -76,14 +76,14 @@ contract UrbanMoveTaxi {
     }
 
     /**
-     * This function is used to revoke a driver. The verification is removed by the admin.
+- This function is used to revoke a driver. The verification is removed by the admin.
      */
     function revokeDriver(address driver) external onlyAdmin {
         verifiedDrivers[driver] = false;
         emit DriverRevoked(driver);
     }
-}
-// ------------------------------------------------------- booking flow
+
+    // ------------------------------------------------------- booking flow
     /// @notice Passenger books a verified driver and locks the fare in escrow.
     function requestRide(address payable driver, bytes32 journeyHash)
         external
@@ -152,59 +152,73 @@ contract UrbanMoveTaxi {
         Booking storage b = bookings[id];
         return (b.passenger, b.driver, b.fare, b.journeyHash, b.status);
     }
+
     /**
-         * @notice This function is used by the passenger to confirm the arrival.
-         * The escrow funds are released to the driver because the passenger has verified the completion of the ride.
-         */
-        function confirmArrival(uint256 id) external bookingExists(id) {
-            Booking storage b = bookings[id];
-            require(msg.sender == b.passenger, "Only passenger");
-            require(b.status == Status.DriverCompleted, "Driver has not completed ride");
-            _release(id, b);
+- @notice This function is used by the passenger to confirm the arrival.
+- The escrow funds are released to the driver because the passenger has verified the completion of the ride.
+     */
+    function confirmArrival(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(msg.sender == b.passenger, "Only passenger");
+        require(b.status == Status.DriverCompleted, "Driver has not completed ride");
+        _release(id, b);
+    }
+
+    /**
+- @notice This function allows the driver to claim the payment if the passenger remains inactive.
+- The funds are released after the confirmation window expires because the system must prevent locked escrows when passengers do not respond.
+     */
+    function claimPayment(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(msg.sender == b.driver, "Only assigned driver");
+        require(b.status == Status.DriverCompleted, "Driver has not completed ride");
+        require(block.timestamp >= b.completedAt + CONFIRMATION_WINDOW, "Confirmation window still open");
+        _release(id, b);
+    }
+
+    /**
+- @notice This function is used by the authorized parties to cancel a pending ride booking.
+- The cancellation rules are applied based on the actor and the current booking status:
+- - A full refund is issued to the passenger if the status is Requested.
+- - A refund minus a 10% late fee is issued to the passenger if the status is Accepted, and the fee is transferred to the driver.
+- - A full refund is issued to the passenger if the driver cancels during the Requested or Accepted status.
+- The cancellation is restricted because rides cannot be cancelled once the journey has started.
+     */
+    function cancelRide(uint256 id) external bookingExists(id) {
+        Booking storage b = bookings[id];
+        require(
+            b.status == Status.Requested || b.status == Status.Accepted,
+            "Cannot cancel at this stage"
+        );
+        require(msg.sender == b.passenger || msg.sender == b.driver, "Not a party to this booking");
+
+        uint256 fee = 0;
+        if (msg.sender == b.passenger && b.status == Status.Accepted) {
+            fee = (b.fare * CANCEL_FEE_PERCENT) / 100;
         }
+        uint256 refund = b.fare - fee;
 
-        /**
-         * @notice This function allows the driver to claim the payment if the passenger remains inactive.
-         * The funds are released after the confirmation window expires because the system must prevent locked escrows when passengers do not respond.
-         */
-        function claimPayment(uint256 id) external bookingExists(id) {
-            Booking storage b = bookings[id];
-            require(msg.sender == b.driver, "Only assigned driver");
-            require(b.status == Status.DriverCompleted, "Driver has not completed ride");
-            require(block.timestamp >= b.completedAt + CONFIRMATION_WINDOW, "Confirmation window still open");
-            _release(id, b);
+        // Checks-Effects-Interactions: The state variables are updated before the ether is transferred because reentrancy vulnerabilities must be prevented.
+        b.status = Status.Cancelled;
+        b.fare = 0;
+
+        (bool okP, ) = b.passenger.call{value: refund}("");
+        require(okP, "Refund failed");
+        if (fee > 0) {
+            (bool okD, ) = b.driver.call{value: fee}("");
+            require(okD, "Fee transfer failed");
         }
-        /**
-             * @notice This function is used by the authorized parties to cancel a pending ride booking.
-             * The cancellation rules are applied based on the actor and the current booking status:
-             * - A full refund is issued to the passenger if the status is Requested.
-             * - A refund minus a 10% late fee is issued to the passenger if the status is Accepted, and the fee is transferred to the driver.
-             * - A full refund is issued to the passenger if the driver cancels during the Requested or Accepted status.
-             * The cancellation is restricted because rides cannot be cancelled once the journey has started.
-             */
-            function cancelRide(uint256 id) external bookingExists(id) {
-                Booking storage b = bookings[id];
-                require(
-                    b.status == Status.Requested || b.status == Status.Accepted,
-                    "Cannot cancel at this stage"
-                );
-                require(msg.sender == b.passenger || msg.sender == b.driver, "Not a party to this booking");
+        emit RideCancelled(id, msg.sender, refund, fee);
+    }
 
-                uint256 fee = 0;
-                if (msg.sender == b.passenger && b.status == Status.Accepted) {
-                    fee = (b.fare * CANCEL_FEE_PERCENT) / 100;
-                }
-                uint256 refund = b.fare - fee;
+    // ------------------------------------------------------------ internal
+    function _release(uint256 id, Booking storage b) private {
+        uint256 amount = b.fare;
+        b.status = Status.Paid;
+        b.fare = 0;
 
-                // Checks-Effects-Interactions: The state variables are updated before the ether is transferred because reentrancy vulnerabilities must be prevented.
-                b.status = Status.Cancelled;
-                b.fare = 0;
-
-                (bool okP, ) = b.passenger.call{value: refund}("");
-                require(okP, "Refund failed");
-                if (fee > 0) {
-                    (bool okD, ) = b.driver.call{value: fee}("");
-                    require(okD, "Fee transfer failed");
-                }
-                emit RideCancelled(id, msg.sender, refund, fee);
-            }
+        (bool ok, ) = b.driver.call{value: amount}("");
+        require(ok, "Payment failed");
+        emit PaymentReleased(id, b.driver, amount);
+    }
+}
